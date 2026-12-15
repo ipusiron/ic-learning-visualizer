@@ -266,10 +266,26 @@ function initSteps() {
   $('#prevStep').addEventListener('click', () => showStep(Math.max(1, state.step - 1)));
   $('#nextStep').addEventListener('click', () => showStep(Math.min(TOTAL_STEPS, state.step + 1)));
   $('#calcSimple').addEventListener('click', calculateSimple);
+  $('#simpleText').addEventListener('input', () => {
+    say($('#simpleStatus'));
+    $('#freqTableBody').replaceChildren();
+    for (const id of ['#stepN', '#stepNum', '#stepDenom', '#stepIC']) $(id).textContent = '-';
+    for (const id of ['#denomCalc', '#icCalc']) $(id).textContent = '';
+  });
   $('#simpleText').addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.isComposing) calculateSimple();
   });
   for (const b of document.querySelectorAll('.btn-check')) b.addEventListener('click', () => checkQuiz(b.dataset.quiz));
+  for (const input of document.querySelectorAll('.quiz-options input')) {
+    input.addEventListener('change', () => {
+      const n = input.name.slice(1);
+      delete state.quiz[n];
+      const out = $('#result' + n);
+      out.classList.remove('correct', 'incorrect');
+      say(out);
+      renderScore();
+    });
+  }
   $('#quizReset').addEventListener('click', resetQuiz);
   renderPatterns();
   renderLanguageComparison();
@@ -285,10 +301,15 @@ function analysisOptions() {
   return { lettersOnly: $('#analyzeAZ').checked, removeSpaces: $('#analyzeSpaces').checked };
 }
 
-function selectSample(name) {
+function markSample(name) {
   for (const b of document.querySelectorAll('.sample-btn')) b.setAttribute('aria-pressed', String(b.dataset.sample === name));
   say($('#sampleNote'), `sample.${name}`, { key: VIGENERE_KEY });
+}
+
+function selectSample(name) {
+  markSample(name);
   if (name === 'custom') {
+    clearAnalysis();
     $('#analyzeText').value = '';
     $('#analyzeText').focus();
     return;
@@ -314,7 +335,15 @@ function renderChart(text) {
 
 function renderAnalysis() {
   const a = state.analysis;
-  if (!a.N) return;
+  if (!a.N) {
+    for (const id of ['#metricN', '#metricIC', '#currentICValue']) $(id).textContent = '-';
+    $('#metricType').textContent = t('ui.notAnalyzed');
+    $('#typeInference').textContent = t('ui.runAnalysis');
+    setBar($('#currentICBar'), 0, 0.1);
+    $('#analysisChart').replaceChildren();
+    $('#chartOther').hidden = true;
+    return;
+  }
   $('#metricN').textContent = fmt(a.N);
   $('#metricIC').textContent = formatIC(a.ic);
   $('#currentICValue').textContent = formatIC(a.ic);
@@ -332,6 +361,21 @@ function renderBand(ic, N) {
   $('#typeInference').replaceChildren(...lines);
 }
 
+// 「サンプル分析タブのテキスト」を使う実験だけを取り消す。別の文で進めた実験は残す。
+function resetCurrentExperiments() {
+  if ($('#monteTextSource').value === 'current') resetMonte();
+  if ($('#experimentSource').value === 'current') clearResult('experiment');
+  if ($('#compareSource').value === 'current') clearResult('compare');
+}
+
+function clearAnalysis() {
+  say($('#analyzeStatus'));
+  if (!state.analysis.N) return;
+  state.analysis = { text: '', N: 0, ic: 0, ignored: 0 };
+  renderAnalysis();
+  resetCurrentExperiments();
+}
+
 function analyze() {
   const status = $('#analyzeStatus');
   const raw = $('#analyzeText').value;
@@ -340,18 +384,24 @@ function analyze() {
   const { text, ignored } = normalizeText(raw, analysisOptions());
   const d = icDetail(text);
   if (d.N < 2) return say(status, 'analyze.tooFew', {}, true);
+  const changed = text !== state.analysis.text;
   state.analysis = { text, N: d.N, ic: d.ic, ignored };
   renderAnalysis();
   say(status, 'analyze.done', { n: fmt(d.N), ignored: fmt(ignored) });
-  // モンテカルロの対象が「サンプル分析タブのテキスト」なら、前の実験の結果を残さない（実験中は対象を変えられない）
-  if ($('#monteTextSource').value === 'current' && !state.monte.running) resetMonte();
+  if (changed) resetCurrentExperiments();
 }
 
 function initAnalysis() {
   for (const b of document.querySelectorAll('.sample-btn')) b.addEventListener('click', () => selectSample(b.dataset.sample));
   $('#btnAnalyze').addEventListener('click', analyze);
+  $('#analyzeText').addEventListener('input', () => {
+    markSample('custom');
+    clearAnalysis();
+  });
+  $('#analyzeSpaces').addEventListener('change', clearAnalysis);
   $('#analyzeAZ').addEventListener('change', () => {
     $('#analyzeSpaces').disabled = $('#analyzeAZ').checked;
+    clearAnalysis();
   });
   setBar($('#barRandom'), RANDOM_IC, 0.1);
   setBar($('#barEnglish'), ENGLISH_IC, 0.1);
@@ -532,6 +582,8 @@ function initMonte() {
   });
   $('#monteCustomText').addEventListener('input', updateCustomInfo);
   $('#monteReplacement').addEventListener('change', resetMonte);
+  $('#monteSeed').addEventListener('input', resetMonte);
+  $('#monteTrials').addEventListener('input', resetMonte);
   bindExport('exportMonte', 'montecarlo', $('#monteStatus'), () => {
     const m = state.monte;
     if (!m.history.length) return null;
@@ -556,11 +608,21 @@ function renderLanguageTable() {
   $('#languageTable tbody').replaceChildren(...rows);
 }
 
+// 表示だけでなく、再描画・書き出しで参照する結果も同時に破棄する。
+let spreadRevision = 0;
+function clearResult(kind) {
+  state[kind] = null;
+  const prefix = kind === 'key' ? 'keyLength' : kind;
+  $('#' + prefix + 'Result').hidden = true;
+  say($('#' + prefix + 'Status'));
+  if (kind === 'spread') spreadRevision++;
+}
+
 function estimateKeyLength() {
   const status = $('#keyLengthStatus');
   const raw = $('#vigenereText').value;
   const box = $('#keyLengthResult');
-  box.hidden = true;
+  clearResult('key');
   if (!raw.trim()) return say(status, 'key.empty', {}, true);
   if (raw.length > MAX_TEXT) return say(status, 'key.tooLong', { n: fmt(raw.length), max: fmt(MAX_TEXT) }, true);
   const text = normalizeText(raw).text;
@@ -790,15 +852,17 @@ async function runSpread() {
   const seed = readSeed($('#spreadSeed'), status);
   if (seed === undefined) return;
   $('#runSpread').disabled = true;
+  const revision = spreadRevision;
   try {
     say(status, 'spread.loading');
     const corpus = await loadCorpus();
+    if (revision !== spreadRevision) return;
     state.spread = { r: lengthSpread(corpus, N, trials, makeRng(seed)), seed };
     $('#spreadResult').hidden = false;
     renderSpread();
     sayDone(status, 'spread.done', { trials: fmt(trials) }, seed);
   } catch (e) {
-    say(status, 'spread.loadFailed', {}, true);
+    if (revision === spreadRevision) say(status, 'spread.loadFailed', {}, true);
   } finally {
     $('#runSpread').disabled = false;
   }
@@ -850,6 +914,14 @@ function loadVigenereSample() {
 
 function initAdvanced() {
   renderLanguageTable();
+  for (const [kind, fields] of Object.entries({
+    key: ['vigenereText'],
+    experiment: ['experimentSource', 'experimentTrials', 'experimentSeed'],
+    compare: ['compareSource', 'compareKeyLength', 'compareSeed'],
+    spread: ['spreadLength', 'spreadTrials', 'spreadSeed']
+  })) {
+    for (const id of fields) $('#' + id).addEventListener('input', () => clearResult(kind));
+  }
   $('#estimateKeyLength').addEventListener('click', estimateKeyLength);
   $('#loadVigenereSample').addEventListener('click', loadVigenereSample);
   $('#runExperiment').addEventListener('click', runExperiment);
@@ -902,6 +974,7 @@ function applyParams(tabs) {
   if (text) {
     for (const b of document.querySelectorAll('.sample-btn')) b.setAttribute('aria-pressed', String(b.dataset.sample === 'custom'));
     say($('#sampleNote'), 'sample.url');
+    clearAnalysis();
     $('#analyzeText').value = text;
     analyze();
     $('#vigenereText').value = text;

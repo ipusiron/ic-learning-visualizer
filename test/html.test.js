@@ -1,12 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import vm from 'node:vm';
 import { KEY_IC_THRESHOLD } from '../js/ic-core.js';
 
 const html = fs.readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const read = (f) => fs.readFileSync(new URL(`../${f}`, import.meta.url), 'utf8');
 const SCRIPTS = ['script.js', 'js/chart.js', 'js/tabs.js', 'js/theme.js', 'js/theme-init.js', 'js/file-check.js', 'js/links.js', 'js/params.js',
   'js/i18n.js', 'js/ciphers.js', 'js/export.js'];
+
+const fn = name => read('script.js').match(new RegExp('^(?:async )?function ' + name + '\\([\\s\\S]*?^}', 'm'))[0];
+
+test('分析対象を消すと、同じ文に依存する実験だけを取り消す', () => {
+  const state = { analysis: { text: 'HELLO', N: 5 }, compare: {}, experiment: {}, monte: { running: true } };
+  const nodes = {
+    '#monteTextSource': { value: 'current' }, '#compareSource': { value: 'current' }, '#experimentSource': { value: 'english' }
+  };
+  const funcs = ['clearResult', 'clearAnalysis', 'resetCurrentExperiments'];
+  vm.runInNewContext(funcs.map(fn).join('\n') + '\nclearAnalysis();', {
+    state, $: id => nodes[id] ??= {}, say() {}, renderAnalysis() {}, resetMonte() { state.monte.running = false; }
+  });
+  assert.equal(state.analysis.text, '');
+  assert.equal(state.monte.running, false);
+  assert.equal(state.compare, null);
+  assert.equal(nodes['#compareResult'].hidden, true);
+  assert.ok(state.experiment);
+});
+
+test('英文の読み込み待ちに条件が変わったら古い実験結果を表示しない', async () => {
+  const nodes = { '#spreadTrials': { value: '100' }, '#spreadLength': { value: '20' } };
+  const state = {};
+  const scope = vm.createContext({
+    state, $: id => nodes[id] ??= {}, say() {}, SPREAD_MIN: 100, SPREAD_MAX: 5000, spreadRevision: 0,
+    readSeed: () => 42, loadCorpus: async () => 'SAMPLE', lengthSpread: () => ({}), makeRng() {}, renderSpread() {}, sayDone() {}, fmt: String
+  });
+  vm.runInContext([fn('runSpread'), fn('clearResult')].join('\n'), scope);
+  const pending = scope.runSpread();
+  assert.equal(nodes['#runSpread'].disabled, true);
+  scope.clearResult('spread');
+  await pending;
+  assert.equal(nodes['#runSpread'].disabled, false);
+  assert.equal(state.spread, null);
+  assert.equal(nodes['#spreadResult'].hidden, true);
+  await scope.runSpread();
+  assert.equal(nodes['#spreadResult'].hidden, false);
+  assert.equal(state.spread.seed, 42);
+});
 
 test('CSP: インラインのスクリプト・スタイルを許さず、外部への送信先を持たない', () => {
   const m = html.match(/http-equiv="Content-Security-Policy"\s+content="([^"]+)"/);
